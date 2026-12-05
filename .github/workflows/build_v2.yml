@@ -43,6 +43,9 @@ on:
       target:
         required: true
         type: string
+      mirrorToMain:
+        type: boolean
+        default: true
       propertyPath:
         required: false
         type: string
@@ -104,7 +107,6 @@ jobs:
     outputs:
       tag: ${{ steps.name-tag.outputs.tag }}
       digest: ${{ steps.build.outputs.digest }}
-      images: ${{ steps.tags.outputs.tags }}
 
     # 동시성 제어 설정
     # concurrency
@@ -257,7 +259,10 @@ jobs:
           HELM_REPO: ${{ inputs.helmRepository }}
           IMAGE_TAG: ${{ needs.build-image.outputs.tag }}
           IMAGE_DIGEST: ${{ needs.build-image.outputs.digest }}
-          PUBLISHED_IMAGES: ${{ needs.build-image.outputs.images }}
+          UPDATE_TARGETS: ${{ inputs.updateTargets }}
+          PROPERTY_PATH: ${{ inputs.propertyPath }}
+          TARGET_BRANCH: ${{ inputs.target }}
+          MIRROR_TO_MAIN: ${{ inputs.mirrorToMain }}
         shell: python
         run: |
           import hashlib
@@ -269,11 +274,25 @@ jobs:
           import urllib.request
 
           endpoint = "https://wfa.codle.io/github/helm-promotion"
+          targets = json.loads(os.environ["UPDATE_TARGETS"])
+          files = []
+          for registry, target in targets.items():
+              if registry not in {"aws", "ncp"}:
+                  raise ValueError("Unsupported build registry")
+              paths = target["valueFilePath"]
+              if not isinstance(paths, list):
+                  raise ValueError("valueFilePath must be an array")
+              files.extend(path for path in paths if path is not None)
+          branches = [os.environ["TARGET_BRANCH"]]
+          if os.environ["MIRROR_TO_MAIN"].lower() == "true" and "main" not in branches:
+              branches.append("main")
           body = json.dumps({
               "helm_repository": os.environ["HELM_REPO"],
               "tag": os.environ["IMAGE_TAG"],
               "digest": os.environ["IMAGE_DIGEST"],
-              "images": os.environ["PUBLISHED_IMAGES"].split(","),
+              "files": list(dict.fromkeys(files)),
+              "field": os.environ["PROPERTY_PATH"],
+              "branches": branches,
           }).encode()
           audience = endpoint + "#" + hashlib.sha256(body).hexdigest()
           url = urllib.parse.urlsplit(os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"])
