@@ -1,0 +1,17 @@
+name: Scoped CI token
+description: Request a short-lived installation token for the current workflow.
+inputs:
+  repository:
+    description: Target repository including owner.
+    required: true
+outputs:
+  token:
+    description: Repository-scoped installation token.
+  app-slug:
+    description: GitHub App bot slug.
+runs:
+  using: node24
+  main: issue.js
+  post: revoke.js
+  post-if: always()
+
