@@ -198,9 +198,6 @@ jobs:
 
     - name: Set tags
       id: tags
-      env:
-        AWS_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
-        IMAGE_TAG: ${{ steps.name-tag.outputs.tag }}
       run: |
         TAGS=""
         for type in $(jq -r 'keys[]' updateTargets.json); do
@@ -209,7 +206,7 @@ jobs:
           if [ "$type" == "aws" ]; then
             AWS_IMAGE_NAME=$(echo "$TARGET" | jq -r '.imageName')
 
-            TAG="${AWS_REGISTRY}/${AWS_IMAGE_NAME}:${IMAGE_TAG}"
+            TAG="${{ steps.login-ecr.outputs.registry }}/${AWS_IMAGE_NAME}:${{ steps.name-tag.outputs.tag }}"
 
             if [ -n "$TAGS" ]; then
               TAGS="$TAGS,$TAG"
@@ -220,7 +217,7 @@ jobs:
             NCP_REGISTRY=$(echo "$TARGET" | jq -r '.registry')
             NCP_IMAGE_NAME=$(echo "$TARGET" | jq -r '.imageName')
 
-            TAG="${NCP_REGISTRY}/${NCP_IMAGE_NAME}:${IMAGE_TAG}"
+            TAG="${NCP_REGISTRY}/${NCP_IMAGE_NAME}:${{ steps.name-tag.outputs.tag }}"
 
             if [ -n "$TAGS" ]; then
               TAGS="$TAGS,$TAG"
@@ -247,71 +244,51 @@ jobs:
         cache-from: type=gha,scope=${{ steps.cache-scope.outputs.scope }}
         cache-to: type=gha,mode=max,scope=${{ steps.cache-scope.outputs.scope }}
 
-  promote:
-    needs: build-image
+  # 2. Helm 차트의 이미지를 업데이트하고 커밋합니다.
+  update-tag:
     runs-on: ubuntu-22.04
     environment: helm-promotion
+    needs: build-image
     permissions:
       id-token: write
-    steps:
-      - name: Promote built image
-        env:
-          HELM_REPO: ${{ inputs.helmRepository }}
-          IMAGE_TAG: ${{ needs.build-image.outputs.tag }}
-          IMAGE_DIGEST: ${{ needs.build-image.outputs.digest }}
-          UPDATE_TARGETS: ${{ inputs.updateTargets }}
-          PROPERTY_PATH: ${{ inputs.propertyPath }}
-          TARGET_BRANCH: ${{ inputs.target }}
-          MIRROR_TO_MAIN: ${{ inputs.mirrorToMain }}
-        shell: python
-        run: |
-          import hashlib
-          import json
-          import os
-          import time
-          import urllib.error
-          import urllib.parse
-          import urllib.request
 
-          endpoint = "https://wfa.codle.io/github/helm-promotion"
-          targets = json.loads(os.environ["UPDATE_TARGETS"])
-          files = []
-          for registry, target in targets.items():
-              if registry not in {"aws", "ncp"}:
-                  raise ValueError("Unsupported build registry")
-              paths = target["valueFilePath"]
-              if not isinstance(paths, list):
-                  raise ValueError("valueFilePath must be an array")
-              files.extend(path for path in paths if path is not None)
-          branches = [os.environ["TARGET_BRANCH"]]
-          if os.environ["MIRROR_TO_MAIN"].lower() == "true" and "main" not in branches:
-              branches.append("main")
-          body = json.dumps({
-              "helm_repository": os.environ["HELM_REPO"],
-              "tag": os.environ["IMAGE_TAG"],
-              "digest": os.environ["IMAGE_DIGEST"],
-              "files": list(dict.fromkeys(files)),
-              "field": os.environ["PROPERTY_PATH"],
-              "branches": branches,
-          }).encode()
-          audience = endpoint + "#" + hashlib.sha256(body).hexdigest()
-          url = urllib.parse.urlsplit(os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"])
-          query = urllib.parse.parse_qsl(url.query) + [("audience", audience)]
-          identity_request = urllib.request.Request(
-              url._replace(query=urllib.parse.urlencode(query)).geturl(),
-              headers={"Authorization": "Bearer " + os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]},
-          )
-          for attempt in range(4):
-              with urllib.request.urlopen(identity_request, timeout=15) as response:
-                  identity = json.load(response)["value"]
-              promotion = urllib.request.Request(endpoint, data=body, headers={
-                  "Authorization": "Bearer " + identity, "Content-Type": "application/json",
-              })
-              try:
-                  with urllib.request.urlopen(promotion, timeout=90) as response:
-                      print(json.load(response))
-                  break
-              except urllib.error.HTTPError as error:
-                  if error.code not in {409, 429, 502, 503, 504} or attempt == 3:
-                      raise
-                  time.sleep(2 ** attempt)
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - ${{ inputs.target }}
+        include:
+          # main을 항상 포함시킵니다
+          - target: main
+
+    # 동시성 제어 설정
+    # concurrency
+    #   - target간 분리
+    concurrency:
+      group: update-tag/${{ matrix.target }}
+      cancel-in-progress: false
+
+    steps:
+    - name: Promote built image
+      if: inputs.mirrorToMain || matrix.target == inputs.target
+      env:
+        HELM_REPO: ${{ inputs.helmRepository }}
+        BRANCH: ${{ matrix.target }}
+        TARGETS: ${{ inputs.updateTargets }}
+        FIELD: ${{ inputs.propertyPath }}
+        TAG: ${{ needs.build-image.outputs.tag }}
+        DIGEST: ${{ needs.build-image.outputs.digest }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        endpoint=https://wfa.codle.io/github/helm-promotion
+        body=$(jq -ce '{helm_repository: env.HELM_REPO, branches: [env.BRANCH],
+          files: [(.aws, .ncp) | select(. != null) | .valueFilePath[] | select(. != null)],
+          field: env.FIELD, tag: env.TAG, digest: env.DIGEST}' <<< "$TARGETS")
+        checksum=$(printf '%s' "$body" | sha256sum)
+        token=$(curl -fsSG --max-time 15 -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+          --data-urlencode "audience=$endpoint#${checksum%% *}" "$ACTIONS_ID_TOKEN_REQUEST_URL" | jq -er '.value')
+        status=$(curl -fsS --retry 3 --retry-all-errors --max-time 90 \
+          -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
+          --data-binary "$body" -o /dev/null -w '%{http_code}' "$endpoint")
+        test "$status" = 200
