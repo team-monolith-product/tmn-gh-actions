@@ -100,13 +100,12 @@ on:
 jobs:
   # 1. 도커 이미지를 빌드하고 푸시합니다.
   build-image:
-    runs-on: ubuntu-22.04
+    runs-on: ${{ inputs.runner }}
     permissions:
       id-token: write
       contents: read
     outputs:
       tag: ${{ steps.name-tag.outputs.tag }}
-      digest: ${{ steps.build.outputs.digest }}
 
     # 동시성 제어 설정
     # concurrency
@@ -229,7 +228,6 @@ jobs:
         echo "tags=$TAGS" >> $GITHUB_OUTPUT
 
     - name: Build and push
-      id: build
       uses: docker/build-push-action@v7
       with:
         push: true
@@ -246,7 +244,7 @@ jobs:
 
   # 2. Helm 차트의 이미지를 업데이트하고 커밋합니다.
   update-tag:
-    runs-on: ubuntu-22.04
+    runs-on: ${{ inputs.runner }}
     environment: helm-promotion
     needs: build-image
     permissions:
@@ -277,14 +275,13 @@ jobs:
         TARGETS: ${{ inputs.updateTargets }}
         FIELD: ${{ inputs.propertyPath }}
         TAG: ${{ needs.build-image.outputs.tag }}
-        DIGEST: ${{ needs.build-image.outputs.digest }}
       shell: bash
       run: |
         set -euo pipefail
         endpoint=https://wfa.codle.io/github/helm-promotion
         body=$(jq -ce '{helm_repository: env.HELM_REPO, branches: [env.BRANCH],
           files: [(.aws, .ncp) | select(. != null) | .valueFilePath[] | select(. != null)],
-          field: env.FIELD, tag: env.TAG, digest: env.DIGEST}' <<< "$TARGETS")
+          field: env.FIELD, tag: env.TAG}' <<< "$TARGETS")
         checksum=$(printf '%s' "$body" | sha256sum)
         token=$(curl -fsSG --max-time 15 -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
           --data-urlencode "audience=$endpoint#${checksum%% *}" "$ACTIONS_ID_TOKEN_REQUEST_URL" | jq -er '.value')
