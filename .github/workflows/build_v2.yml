@@ -43,9 +43,6 @@ on:
       target:
         required: true
         type: string
-      mirrorToMain:
-        type: boolean
-        default: true
       propertyPath:
         required: false
         type: string
@@ -250,28 +247,18 @@ jobs:
     permissions:
       id-token: write
 
-    strategy:
-      fail-fast: false
-      matrix:
-        target:
-          - ${{ inputs.target }}
-        include:
-          # main을 항상 포함시킵니다
-          - target: main
-
     # 동시성 제어 설정
     # concurrency
     #   - target간 분리
     concurrency:
-      group: update-tag/${{ matrix.target }}
+      group: update-tag/${{ inputs.target }}
       cancel-in-progress: false
 
     steps:
     - name: Promote built image
-      if: inputs.mirrorToMain || matrix.target == inputs.target
       env:
         HELM_REPO: ${{ inputs.helmRepository }}
-        BRANCH: ${{ matrix.target }}
+        BRANCH: ${{ inputs.target }}
         TARGETS: ${{ inputs.updateTargets }}
         FIELD: ${{ inputs.propertyPath }}
         TAG: ${{ needs.build-image.outputs.tag }}
@@ -279,7 +266,7 @@ jobs:
       run: |
         set -euo pipefail
         endpoint=https://wfa.codle.io/github/helm-promotion
-        body=$(jq -ce '{helm_repository: env.HELM_REPO, branches: [env.BRANCH],
+        body=$(jq -ce '{helm_repository: env.HELM_REPO, branches: ["main", (env.BRANCH | select(. != "main"))],
           files: [(.aws, .ncp) | select(. != null) | .valueFilePath[] | select(. != null)],
           field: env.FIELD, tag: env.TAG}' <<< "$TARGETS")
         checksum=$(printf '%s' "$body" | sha256sum)
