@@ -89,8 +89,6 @@ on:
         required: false
       NCP_SECRET_KEY:
         required: false
-      AUTOMATION_APP_PRIVATE_KEY:
-        required: false
       DOCKER_SECRETS:
         required: false
 
