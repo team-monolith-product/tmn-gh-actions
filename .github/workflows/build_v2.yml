@@ -73,6 +73,10 @@ on:
       buildContext:
         required: false
         type: string
+      lfsPath:
+        required: false
+        type: string
+        description: Git LFS file to hydrate before building from the local checkout.
       freeDiskSpace:
         required: false
         type: boolean
@@ -123,6 +127,19 @@ jobs:
         ref: ${{ github.sha }}
         submodules: recursive # 서브모듈 초기화
         fetch-depth: 0
+
+    - name: Cache Git LFS objects
+      if: ${{ inputs.lfsPath != '' }}
+      uses: actions/cache@v5
+      with:
+        path: .git/lfs/objects
+        key: git-lfs-${{ hashFiles(inputs.lfsPath) }}
+
+    - name: Hydrate Git LFS file
+      if: ${{ inputs.lfsPath != '' }}
+      env:
+        LFS_PATH: ${{ inputs.lfsPath }}
+      run: git lfs pull --include="$LFS_PATH" --exclude=""
 
     # buildx는 빠른 도커 백엔드입니다. 빌드 속도 개선을 위해 추가했습니다.
     - name: Set up Docker Buildx
